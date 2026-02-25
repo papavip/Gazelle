@@ -4,17 +4,16 @@ import UniformTypeIdentifiers
 @MainActor
 class ImageContentView: NSView {
     private let imageView: NSImageView
-    private var currentURL: URL?
-    private var currentFolderURL: URL?
-    private var folderImageURLs: [URL] = []
-    private var currentIndex: Int = 0
+    let navigator = ImageNavigator()
+
+    // ズーム: 0 = フィットモード, >0 = 実際の倍率
+    private var zoomScale: CGFloat = 0
 
     override init(frame: NSRect) {
         imageView = NSImageView(frame: NSRect(origin: .zero, size: frame.size))
         imageView.imageScaling = .scaleProportionallyDown
         imageView.imageAlignment = .alignCenter
         imageView.imageFrameStyle = .none
-        imageView.autoresizingMask = [.width, .height]
         imageView.isEditable = false
 
         super.init(frame: frame)
@@ -22,9 +21,13 @@ class ImageContentView: NSView {
         addSubview(imageView)
         imageView.unregisterDraggedTypes()
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.masksToBounds = true
+
+        let savedColor = Self.loadBackgroundColor() ?? .black
+        layer?.backgroundColor = savedColor.cgColor
 
         registerForDraggedTypes([.fileURL])
+        setupNavigatorCallbacks()
     }
 
     @available(*, unavailable)
@@ -39,170 +42,166 @@ class ImageContentView: NSView {
         window?.makeFirstResponder(self)
     }
 
-    // MARK: - Image Loading
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateImageLayout()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        ))
+    }
+
+    // MARK: - Navigator Callbacks
+
+    private func setupNavigatorCallbacks() {
+        navigator.onImageChanged = { [weak self] url, image in
+            guard let self else { return }
+            self.imageView.image = image
+            self.zoomScale = 0
+            self.updateImageLayout()
+            self.window?.title = url.path
+        }
+        navigator.onSearchStateChanged = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .searching:
+                self.window?.title = "検索中..."
+            case .notFound:
+                self.window?.title = self.navigator.currentURL?.path ?? "Gazelle"
+            case .idle:
+                break
+            }
+        }
+    }
+
+    // MARK: - Public API
 
     func loadImage(from url: URL) {
-        guard let image = NSImage(contentsOf: url) else { return }
-        currentURL = url
-        imageView.image = image
-        window?.title = url.path
-        scanFolder(containing: url)
+        navigator.load(url: url)
         window?.makeFirstResponder(self)
     }
 
-    private func scanFolder(containing url: URL) {
-        let folder = url.deletingLastPathComponent()
-        currentFolderURL = folder
-        folderImageURLs = imageFiles(in: folder)
-        currentIndex = folderImageURLs.firstIndex(of: url) ?? 0
+    func loadFolder(_ url: URL) {
+        navigator.loadFolder(url: url)
+        window?.makeFirstResponder(self)
     }
 
-    private func imageFiles(in folder: URL) -> [URL] {
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(
-            at: folder,
-            includingPropertiesForKeys: [.contentTypeKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
+    func revealInFinder() {
+        guard let url = navigator.currentURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
 
-        return contents.filter { fileURL in
-            guard let values = try? fileURL.resourceValues(forKeys: [.contentTypeKey]),
-                  let type = values.contentType else { return false }
-            return type.conforms(to: .image)
-        }.sorted {
-            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+    // MARK: - Zoom
+
+    private func calculateFitScale() -> CGFloat {
+        guard let image = imageView.image else { return 1.0 }
+        let viewSize = bounds.size
+        let imageSize = image.size
+        guard imageSize.width > 0, imageSize.height > 0 else { return 1.0 }
+        let scaleToFit = min(viewSize.width / imageSize.width, viewSize.height / imageSize.height)
+        return min(scaleToFit, 1.0)
+    }
+
+    private func zoomBy(factor: CGFloat) {
+        if zoomScale <= 0 {
+            zoomScale = calculateFitScale()
+        }
+        zoomScale = min(max(zoomScale * factor, 0.05), 20.0)
+
+        if zoomScale <= calculateFitScale() {
+            zoomScale = 0
+        }
+        updateImageLayout()
+    }
+
+    private func resetZoom() {
+        zoomScale = 0
+        updateImageLayout()
+    }
+
+    private func updateImageLayout() {
+        guard imageView.image != nil else { return }
+
+        if zoomScale <= 0 {
+            imageView.imageScaling = .scaleProportionallyDown
+            imageView.imageAlignment = .alignCenter
+            imageView.frame = bounds
+        } else {
+            imageView.imageScaling = .scaleProportionallyUpOrDown
+            updateZoomedFrame()
         }
     }
 
-    // MARK: - Navigation
+    private func updateZoomedFrame() {
+        guard zoomScale > 0, let image = imageView.image else { return }
 
-    private func showNext() {
-        guard folderImageURLs.count > 1 else { return }
-        currentIndex = (currentIndex + 1) % folderImageURLs.count
-        showCurrentImage()
-    }
+        let viewSize = bounds.size
+        let displaySize = NSSize(
+            width: image.size.width * zoomScale,
+            height: image.size.height * zoomScale
+        )
 
-    private func showPrevious() {
-        guard folderImageURLs.count > 1 else { return }
-        currentIndex = (currentIndex - 1 + folderImageURLs.count) % folderImageURLs.count
-        showCurrentImage()
-    }
-
-    private func showCurrentImage() {
-        let url = folderImageURLs[currentIndex]
-        guard let image = NSImage(contentsOf: url) else { return }
-        currentURL = url
-        imageView.image = image
-        window?.title = url.path
-    }
-
-    // MARK: - Folder Navigation (DFS)
-
-    private func showNextFolder() {
-        guard let folder = currentFolderURL else { return }
-        guard let next = nextFolderWithImages(after: folder) else { return }
-        currentFolderURL = next
-        folderImageURLs = imageFiles(in: next)
-        currentIndex = 0
-        showCurrentImage()
-    }
-
-    private func showPreviousFolder() {
-        guard let folder = currentFolderURL else { return }
-        guard let prev = previousFolderWithImages(before: folder) else { return }
-        currentFolderURL = prev
-        folderImageURLs = imageFiles(in: prev)
-        currentIndex = folderImageURLs.count - 1
-        showCurrentImage()
-    }
-
-    /// DFS順で次の画像フォルダを探す（サブフォルダ→兄弟→親の兄弟→…）
-    private func nextFolderWithImages(after folder: URL) -> URL? {
-        // まずサブフォルダに降りる
-        if let found = firstDescendantWithImages(of: folder) {
-            return found
+        let mouseInView: NSPoint
+        if let window = window {
+            mouseInView = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        } else {
+            mouseInView = NSPoint(x: viewSize.width / 2, y: viewSize.height / 2)
         }
-        // 兄弟→親の兄弟→…と遡る
-        var current = folder
-        while true {
-            let parent = current.deletingLastPathComponent()
-            if parent.path == current.path { return nil }
-            let siblings = sortedSubfolders(of: parent)
-            if let idx = siblings.firstIndex(where: { $0.path == current.path }) {
-                for i in (idx + 1)..<siblings.count {
-                    if let found = firstFolderWithImages(in: siblings[i]) {
-                        return found
-                    }
-                }
-            }
-            current = parent
+
+        var origin = NSPoint.zero
+
+        if displaySize.width > viewSize.width {
+            let ratio = min(max(mouseInView.x / viewSize.width, 0), 1)
+            origin.x = -ratio * (displaySize.width - viewSize.width)
+        } else {
+            origin.x = (viewSize.width - displaySize.width) / 2
         }
+
+        if displaySize.height > viewSize.height {
+            let ratio = min(max(mouseInView.y / viewSize.height, 0), 1)
+            origin.y = -ratio * (displaySize.height - viewSize.height)
+        } else {
+            origin.y = (viewSize.height - displaySize.height) / 2
+        }
+
+        imageView.frame = NSRect(origin: origin, size: displaySize)
     }
 
-    /// DFS逆順で前の画像フォルダを探す（前の兄弟の最深→親→…）
-    private func previousFolderWithImages(before folder: URL) -> URL? {
-        var current = folder
-        while true {
-            let parent = current.deletingLastPathComponent()
-            if parent.path == current.path { return nil }
-            let siblings = sortedSubfolders(of: parent)
-            if let idx = siblings.firstIndex(where: { $0.path == current.path }) {
-                for i in stride(from: idx - 1, through: 0, by: -1) {
-                    if let found = lastFolderWithImages(in: siblings[i]) {
-                        return found
-                    }
-                }
-            }
-            // 親フォルダ自体に画像があるか
-            if !imageFiles(in: parent).isEmpty {
-                return parent
-            }
-            current = parent
-        }
+    // MARK: - Background Color
+
+    func showBackgroundColorPicker() {
+        let panel = NSColorPanel.shared
+        panel.color = NSColor(cgColor: layer?.backgroundColor ?? CGColor.black) ?? .black
+        panel.setTarget(self)
+        panel.setAction(#selector(backgroundColorChanged(_:)))
+        panel.makeKeyAndOrderFront(nil)
     }
 
-    /// フォルダ自身を含め、DFS順で最初の画像フォルダを返す
-    private func firstFolderWithImages(in folder: URL) -> URL? {
-        if !imageFiles(in: folder).isEmpty { return folder }
-        return firstDescendantWithImages(of: folder)
+    @objc private func backgroundColorChanged(_ sender: NSColorPanel) {
+        let color = sender.color
+        layer?.backgroundColor = color.cgColor
+        window?.backgroundColor = color
+        Self.saveBackgroundColor(color)
     }
 
-    /// サブフォルダをDFS順で探索し、最初の画像フォルダを返す
-    private func firstDescendantWithImages(of folder: URL) -> URL? {
-        for sub in sortedSubfolders(of: folder) {
-            if let found = firstFolderWithImages(in: sub) {
-                return found
-            }
-        }
-        return nil
+    private static func saveBackgroundColor(_ color: NSColor) {
+        guard let data = try? NSKeyedArchiver.archivedData(
+            withRootObject: color, requiringSecureCoding: true
+        ) else { return }
+        UserDefaults.standard.set(data, forKey: "backgroundColor")
     }
 
-    /// フォルダ自身を含め、DFS逆順で最後の画像フォルダを返す
-    private func lastFolderWithImages(in folder: URL) -> URL? {
-        for sub in sortedSubfolders(of: folder).reversed() {
-            if let found = lastFolderWithImages(in: sub) {
-                return found
-            }
-        }
-        if !imageFiles(in: folder).isEmpty { return folder }
-        return nil
-    }
-
-    private func sortedSubfolders(of folder: URL) -> [URL] {
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(
-            at: folder,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-
-        return contents.filter { url in
-            guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey]),
-                  let isDir = values.isDirectory else { return false }
-            return isDir
-        }.sorted {
-            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
-        }
+    private static func loadBackgroundColor() -> NSColor? {
+        guard let data = UserDefaults.standard.data(forKey: "backgroundColor") else { return nil }
+        return try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data)
     }
 
     // MARK: - Key Events
@@ -210,32 +209,54 @@ class ImageContentView: NSView {
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 124: // → 次の画像
-            showNext()
+            navigator.showNext()
         case 123: // ← 前の画像
-            showPrevious()
-        case 126: // ↑ 前のフォルダ（末尾の画像）
-            showPreviousFolder()
-        case 125: // ↓ 次のフォルダ（先頭の画像）
-            showNextFolder()
+            navigator.showPrevious()
+        case 126: // ↑ 前のフォルダ
+            navigator.showPreviousFolder()
+        case 125: // ↓ 次のフォルダ
+            navigator.showNextFolder()
+        case 24: // + ズームイン
+            zoomBy(factor: 1.25)
+        case 27: // - ズームアウト
+            zoomBy(factor: 1 / 1.25)
         default:
-            super.keyDown(with: event)
+            switch event.charactersIgnoringModifiers {
+            case "b":
+                showBackgroundColorPicker()
+            case "e":
+                revealInFinder()
+            case "f":
+                resetZoom()
+            default:
+                super.keyDown(with: event)
+            }
         }
     }
 
     // MARK: - Mouse Events
 
-    override func mouseDown(with event: NSEvent) {
-        showNext()
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) {
+            // Cmd+スクロール: ズーム
+            let delta = event.scrollingDeltaY
+            guard abs(delta) > 0.5 else { return }
+            zoomBy(factor: delta > 0 ? 1.1 : 1 / 1.1)
+        } else {
+            // 通常スクロール: 画像送り
+            let delta = event.scrollingDeltaY
+            guard abs(delta) > 0.5 else { return }
+            if delta < 0 {
+                navigator.showNext()
+            } else {
+                navigator.showPrevious()
+            }
+        }
     }
 
-    override func scrollWheel(with event: NSEvent) {
-        // deltaY: 下スクロール(負)=次、上スクロール(正)=前
-        let delta = event.scrollingDeltaY
-        guard abs(delta) > 0.5 else { return }
-        if delta < 0 {
-            showNext()
-        } else {
-            showPrevious()
+    override func mouseMoved(with event: NSEvent) {
+        if zoomScale > 0 {
+            updateZoomedFrame()
         }
     }
 

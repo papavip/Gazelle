@@ -36,7 +36,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         )
         window.title = "Gazelle"
         window.isReleasedWhenClosed = false
-        window.backgroundColor = .black
+        if let data = UserDefaults.standard.data(forKey: "backgroundColor"),
+           let color = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data) {
+            window.backgroundColor = color
+        } else {
+            window.backgroundColor = .black
+        }
         window.setFrameAutosaveName("GazelleMainWindow")
 
         // 保存されたフレームがなければ中央に配置
@@ -58,11 +63,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // App menu
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Gazelle",
+        appMenu.addItem(withTitle: "Gazelle について",
                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
                         keyEquivalent: "")
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "Quit Gazelle",
+        appMenu.addItem(withTitle: "Gazelle を終了",
                         action: #selector(NSApplication.terminate(_:)),
                         keyEquivalent: "q")
         appMenuItem.submenu = appMenu
@@ -70,17 +75,40 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // File menu
         let fileMenuItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "Open…",
+        let fileMenu = NSMenu(title: "ファイル")
+        fileMenu.addItem(withTitle: "開く…",
                          action: #selector(openFile(_:)),
                          keyEquivalent: "o")
+        fileMenu.addItem(withTitle: "フォルダを開く…",
+                         action: #selector(openFolder(_:)),
+                         keyEquivalent: "O")
+        fileMenu.addItem(withTitle: "Finder で表示",
+                         action: #selector(revealInFinder(_:)),
+                         keyEquivalent: "e")
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
+
+        // View menu
+        let viewMenuItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "表示")
+        viewMenu.addItem(withTitle: "背景色…",
+                         action: #selector(showBackgroundColor(_:)),
+                         keyEquivalent: "b")
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
 
         NSApp.mainMenu = mainMenu
     }
 
     // MARK: - Actions
+
+    @objc func revealInFinder(_ sender: Any?) {
+        imageContentView.revealInFinder()
+    }
+
+    @objc func showBackgroundColor(_ sender: Any?) {
+        imageContentView.showBackgroundColorPicker()
+    }
 
     @objc func openFile(_ sender: Any?) {
         let panel = NSOpenPanel()
@@ -90,5 +118,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
         imageContentView.loadImage(from: url)
+    }
+
+    @objc func openFolder(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        imageContentView.loadFolder(url)
     }
 }
