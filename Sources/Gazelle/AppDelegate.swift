@@ -30,14 +30,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let contentRect = NSRect(x: 0, y: 0, width: 800, height: 600)
         window = NSWindow(
             contentRect: contentRect,
-            styleMask: [.titled, .closable, .miniaturizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Gazelle"
-        window.center()
         window.isReleasedWhenClosed = false
         window.backgroundColor = .black
+        window.setFrameAutosaveName("GazelleMainWindow")
+
+        // 保存されたフレームがなければ中央に配置
+        if !window.setFrameUsingName("GazelleMainWindow") {
+            window.center()
+        }
 
         imageContentView = ImageContentView(frame: contentRect)
         window.contentView = imageContentView

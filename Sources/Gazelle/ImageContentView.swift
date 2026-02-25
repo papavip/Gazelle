@@ -209,9 +209,9 @@ class ImageContentView: NSView {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 123: // ← 次の画像
+        case 124: // → 次の画像
             showNext()
-        case 124: // → 前の画像
+        case 123: // ← 前の画像
             showPrevious()
         case 126: // ↑ 前のフォルダ（末尾の画像）
             showPreviousFolder()
@@ -219,6 +219,23 @@ class ImageContentView: NSView {
             showNextFolder()
         default:
             super.keyDown(with: event)
+        }
+    }
+
+    // MARK: - Mouse Events
+
+    override func mouseDown(with event: NSEvent) {
+        showNext()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        // deltaY: 下スクロール(負)=次、上スクロール(正)=前
+        let delta = event.scrollingDeltaY
+        guard abs(delta) > 0.5 else { return }
+        if delta < 0 {
+            showNext()
+        } else {
+            showPrevious()
         }
     }
 
