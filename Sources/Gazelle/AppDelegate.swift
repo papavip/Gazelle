@@ -3,12 +3,16 @@ import UniformTypeIdentifiers
 
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
-    private var window: NSWindow!
-    private var imageContentView: ImageContentView!
+    private var cascadePoint: NSPoint = .zero
+    private var didOpenFileOnLaunch = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMenu()
-        setupWindow()
+        // openFile が起動時に先に呼ばれた場合はウィンドウ作成をスキップ
+        if !didOpenFileOnLaunch {
+            let window = createWindow(autosave: true)
+            window.makeKeyAndOrderFront(nil)
+        }
         NSApp.activate()
     }
 
@@ -16,19 +20,50 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
-    // macOS がファイルを開くよう要求したとき（デフォルトアプリとして設定時）
+    // macOS がファイルを開くよう要求したとき（ダブルクリック等）
     func application(_ sender: NSApplication, openFile filename: String) -> Bool {
         let url = URL(fileURLWithPath: filename)
-        imageContentView.loadImage(from: url)
-        window.makeKeyAndOrderFront(nil)
+
+        if let contentView = activeContentView(), contentView.navigator.currentURL != nil {
+            // 既存ウィンドウに画像が表示されていたら新しいウィンドウで開く
+            let window = createWindow(autosave: false)
+            (window.contentView as! ImageContentView).loadImage(from: url)
+            window.makeKeyAndOrderFront(nil)
+        } else if let contentView = activeContentView() {
+            // 空のウィンドウがあればそれを使う
+            contentView.loadImage(from: url)
+            contentView.window?.makeKeyAndOrderFront(nil)
+        } else {
+            // 起動時：まだウィンドウがない（applicationDidFinishLaunching より先に呼ばれる）
+            didOpenFileOnLaunch = true
+            setupMenu()
+            let window = createWindow(autosave: true)
+            (window.contentView as! ImageContentView).loadImage(from: url)
+            window.makeKeyAndOrderFront(nil)
+        }
         return true
     }
 
     // MARK: - Window
 
-    private func setupWindow() {
+    /// アクティブウィンドウの ImageContentView を返す
+    private func activeContentView() -> ImageContentView? {
+        if let keyWindow = NSApp.keyWindow,
+           let contentView = keyWindow.contentView as? ImageContentView {
+            return contentView
+        }
+        for window in NSApp.windows {
+            if let contentView = window.contentView as? ImageContentView {
+                return contentView
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func createWindow(autosave: Bool) -> NSWindow {
         let contentRect = NSRect(x: 0, y: 0, width: 800, height: 600)
-        window = NSWindow(
+        let window = NSWindow(
             contentRect: contentRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
@@ -36,23 +71,77 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         )
         window.title = "Gazelle"
         window.isReleasedWhenClosed = false
+
         if let data = UserDefaults.standard.data(forKey: "backgroundColor"),
            let color = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data) {
             window.backgroundColor = color
         } else {
             window.backgroundColor = .black
         }
-        window.setFrameAutosaveName("GazelleMainWindow")
 
-        // 保存されたフレームがなければ中央に配置
-        if !window.setFrameUsingName("GazelleMainWindow") {
-            window.center()
+        if autosave {
+            window.setFrameAutosaveName("GazelleMainWindow")
+            if !window.setFrameUsingName("GazelleMainWindow") {
+                window.center()
+            }
+        } else {
+            // 既存ウィンドウのサイズを引き継いでカスケード配置
+            if let keyWindow = NSApp.keyWindow {
+                window.setFrame(NSRect(origin: .zero, size: keyWindow.frame.size), display: false)
+            }
+            cascadePoint = window.cascadeTopLeft(from: cascadePoint)
         }
 
-        imageContentView = ImageContentView(frame: contentRect)
-        window.contentView = imageContentView
+        let contentView = ImageContentView(frame: contentRect)
+        window.contentView = contentView
 
-        window.makeKeyAndOrderFront(nil)
+        // タイトルバーにアプリアイコンを表示
+        let accessory = NSTitlebarAccessoryViewController()
+        let iconContainer = NSView(frame: NSRect(x: 0, y: 0, width: 28, height: 22))
+        let iconView = NSImageView()
+        iconView.image = Self.makeAppIcon(size: 20)
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconContainer.addSubview(iconView)
+        NSLayoutConstraint.activate([
+            iconView.centerYAnchor.constraint(equalTo: iconContainer.centerYAnchor),
+            iconView.leadingAnchor.constraint(equalTo: iconContainer.leadingAnchor, constant: 4),
+            iconView.widthAnchor.constraint(equalToConstant: 20),
+            iconView.heightAnchor.constraint(equalToConstant: 20),
+        ])
+        accessory.view = iconContainer
+        accessory.layoutAttribute = .leading
+        window.addTitlebarAccessoryViewController(accessory)
+
+        return window
+    }
+
+    private static func makeAppIcon(size: CGFloat) -> NSImage {
+        NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            // 青グラデーション背景（角丸）
+            let path = NSBezierPath(roundedRect: rect, xRadius: size * 0.2, yRadius: size * 0.2)
+            let gradient = NSGradient(
+                starting: NSColor(red: 0.2, green: 0.5, blue: 1.0, alpha: 1.0),
+                ending: NSColor(red: 0.1, green: 0.3, blue: 0.8, alpha: 1.0)
+            )
+            gradient?.draw(in: path, angle: -90)
+
+            // 白い "G"
+            let fontSize = size * 0.65
+            let font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor.white,
+            ]
+            let str = "G" as NSString
+            let strSize = str.size(withAttributes: attrs)
+            let point = NSPoint(
+                x: (size - strSize.width) / 2,
+                y: (size - strSize.height) / 2
+            )
+            str.draw(at: point, withAttributes: attrs)
+            return true
+        }
     }
 
     // MARK: - Menu
@@ -103,11 +192,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Actions
 
     @objc func revealInFinder(_ sender: Any?) {
-        imageContentView.revealInFinder()
+        activeContentView()?.revealInFinder()
     }
 
     @objc func showBackgroundColor(_ sender: Any?) {
-        imageContentView.showBackgroundColorPicker()
+        activeContentView()?.showBackgroundColorPicker()
     }
 
     @objc func openFile(_ sender: Any?) {
@@ -117,7 +206,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         panel.canChooseDirectories = false
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        imageContentView.loadImage(from: url)
+        activeContentView()?.loadImage(from: url)
     }
 
     @objc func openFolder(_ sender: Any?) {
@@ -127,6 +216,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         panel.allowsMultipleSelection = false
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        imageContentView.loadFolder(url)
+        activeContentView()?.loadFolder(url)
     }
 }

@@ -16,6 +16,11 @@ enum FolderScanner {
         return contents.filter { fileURL in
             guard let values = try? fileURL.resourceValues(forKeys: [.contentTypeKey]),
                   let type = values.contentType else { return false }
+            // ドキュメント系は除外（PDF, EPS, SVG）
+            if type.conforms(to: .pdf) || type.conforms(to: .svg)
+                || type.conforms(to: UTType(filenameExtension: "eps") ?? .data) {
+                return false
+            }
             return type.conforms(to: .image)
         }.sorted {
             $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
